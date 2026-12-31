@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'billing.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/app_models.dart';
@@ -24,8 +25,12 @@ class AppState extends ChangeNotifier {
   bool _isInitialized = false;
   bool get isInitialized => _isInitialized;
 
-  AppState() {
-    _loadFromStorage();
+  final DateTime Function() _now;
+  late final Future<void> ready;
+  String get currentMonth => billingMonth(_now());
+
+  AppState({DateTime Function()? clock}) : _now = clock ?? DateTime.now {
+    ready = _loadFromStorage();
   }
 
   Future<void> _loadFromStorage() async {
@@ -93,7 +98,7 @@ class AppState extends ChangeNotifier {
             note: 'Backend kursi',
           ),
         ];
-        await _saveToStorage();
+        // Read existing attendance and payments before any write.
       }
 
       final attendanceJson = prefs.getString('educenter_attendance');
@@ -262,7 +267,6 @@ class AppState extends ChangeNotifier {
       teacher.groupIds!.add(newId);
     } catch (_) {}
 
-    const currentMonth = '2025-03';
     for (var studentId in studentIds) {
       try {
         final student = users.firstWhere((u) => u.id == studentId);
@@ -325,7 +329,7 @@ class AppState extends ChangeNotifier {
       group.note = note;
 
       for (var p in paymentRecords) {
-        if (p.groupId == groupId) {
+        if (p.groupId == groupId && p.month == currentMonth && p.paidAmount <= price) {
           p.totalAmount = price;
         }
       }
@@ -334,7 +338,6 @@ class AppState extends ChangeNotifier {
         if (s.role == UserRole.student) {
           if (studentIds.contains(s.id)) {
             s.groupId = groupId;
-            const currentMonth = '2025-03';
             if (!paymentRecords.any((p) => p.studentId == s.id && p.groupId == groupId && p.month == currentMonth)) {
               paymentRecords.add(PaymentRecord(
                 studentId: s.id,
@@ -384,6 +387,10 @@ class AppState extends ChangeNotifier {
 
   // Admin: Assign student to group
   void assignStudentToGroup(String studentId, String groupId) {
+    if (!groups.any((g) => g.id == groupId) ||
+        !users.any((u) => u.id == studentId && u.role == UserRole.student)) {
+      return;
+    }
     for (var g in groups) {
       g.studentIds.remove(studentId);
     }
@@ -396,7 +403,6 @@ class AppState extends ChangeNotifier {
       final student = users.firstWhere((u) => u.id == studentId);
       student.groupId = groupId;
 
-      const currentMonth = '2025-03';
       if (!paymentRecords.any((p) => p.studentId == studentId && p.groupId == groupId && p.month == currentMonth)) {
         paymentRecords.add(PaymentRecord(
           studentId: studentId,
@@ -434,39 +440,36 @@ class AppState extends ChangeNotifier {
     attendanceRecords.add(AttendanceRecord(
       groupId: groupId,
       date: date,
-      studentPresentMap: studentPresentMap,
+      studentPresentMap: Map.of(studentPresentMap),
     ));
     _saveToStorage();
     notifyListeners();
   }
 
-  // Update Payment
-  void updatePayment(String studentId, String groupId, String month, double paidAmount) {
-    final index = paymentRecords.indexWhere((p) => p.studentId == studentId && p.groupId == groupId && p.month == month);
-    if (index != -1) {
-      paymentRecords[index].paidAmount = paidAmount;
-    } else {
-      final group = groups.firstWhere(
-        (g) => g.id == groupId,
-        orElse: () => StudyGroup(
-          id: groupId,
-          name: '',
-          courseName: '',
-          teacherId: '',
-          studentIds: [],
-          schedule: '',
-          price: 500000,
-        ),
-      );
-      paymentRecords.add(PaymentRecord(
-        studentId: studentId,
-        groupId: groupId,
+  PaymentRecord paymentFor(User student, StudyGroup group, String month) {
+    return paymentRecords.firstWhere(
+      (p) => p.studentId == student.id && p.groupId == group.id && p.month == month,
+      orElse: () => PaymentRecord(
+        studentId: student.id,
+        groupId: group.id,
         month: month,
         totalAmount: group.price,
-        paidAmount: paidAmount,
-      ));
-    }
+      ),
+    );
+  }
+
+  bool updatePayment(String studentId, String groupId, String month, double paidAmount) {
+    if (month != currentMonth) return false;
+    final group = groups.where((g) => g.id == groupId).firstOrNull;
+    final student = users.where((u) => u.id == studentId && u.role == UserRole.student).firstOrNull;
+    if (student == null || group == null || student.groupId != groupId) return false;
+
+    final record = paymentFor(student, group, month);
+    if (!validPayment(paidAmount, record.totalAmount)) return false;
+    record.paidAmount = paidAmount;
+    if (!paymentRecords.contains(record)) paymentRecords.add(record);
     _saveToStorage();
     notifyListeners();
+    return true;
   }
 }

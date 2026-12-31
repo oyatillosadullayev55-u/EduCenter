@@ -1,3 +1,4 @@
+import '../services/billing.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/app_state.dart';
@@ -183,8 +184,9 @@ class GroupsView extends StatelessWidget {
     final roomController = TextEditingController(text: groupToEdit?.room ?? '201-xona');
     final startTimeController = TextEditingController(text: groupToEdit?.startTime ?? '09:00');
     final endTimeController = TextEditingController(text: groupToEdit?.endTime ?? '10:30');
-    final startDateController = TextEditingController(text: groupToEdit?.startDate ?? '2025-03-01');
-    final endDateController = TextEditingController(text: groupToEdit?.endDate ?? '2025-06-01');
+    final now = DateTime.now();
+    final startDateController = TextEditingController(text: groupToEdit?.startDate ?? now.toIso8601String().split('T').first);
+    final endDateController = TextEditingController(text: groupToEdit?.endDate ?? DateTime(now.year, now.month + 3, 0).toIso8601String().split('T').first);
     final priceController = TextEditingController(text: groupToEdit != null ? groupToEdit.price.toStringAsFixed(0) : '800000');
     final noteController = TextEditingController(text: groupToEdit?.note ?? '');
 
@@ -1120,7 +1122,7 @@ class AdminPaymentsView extends StatelessWidget {
     final appState = Provider.of<AppState>(context);
     final students = appState.users.where((u) => u.role == UserRole.student).toList();
     final groups = appState.groups;
-    final payments = appState.paymentRecords;
+    final month = appState.currentMonth;
 
     return Padding(
       padding: const EdgeInsets.all(24.0),
@@ -1148,8 +1150,8 @@ class AdminPaymentsView extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 20),
-          const Text(
-            'Talabalar To\'lovlari va Qarz Nazorati (Mart 2025)',
+          Text(
+            'To‘lovlar va qarzdorlik · $month',
             style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.indigo),
           ),
           const SizedBox(height: 16),
@@ -1162,7 +1164,7 @@ class AdminPaymentsView extends StatelessWidget {
                       final student = students[index];
                       StudyGroup? group;
                       try {
-                        group = groups.firstWhere((g) => g.id == student.groupId || g.studentIds.contains(student.id));
+                        group = groups.firstWhere((g) => g.id == student.groupId);
                       } catch (_) {}
 
                       if (group == null) {
@@ -1175,14 +1177,8 @@ class AdminPaymentsView extends StatelessWidget {
                         );
                       }
 
-                      PaymentRecord? payment;
-                      try {
-                        payment = payments.firstWhere((p) => p.studentId == student.id && p.groupId == group!.id && p.month == '2025-03');
-                      } catch (_) {
-                        payment = PaymentRecord(studentId: student.id, groupId: group.id, month: '2025-03', totalAmount: group.price, paidAmount: 0.0);
-                      }
-
-                      final total = group.price;
+                      final payment = appState.paymentFor(student, group, month);
+                      final total = payment.totalAmount;
                       final paid = payment.paidAmount;
                       final remaining = total - paid;
                       final percent = total > 0 ? (paid / total) * 100 : 100.0;
@@ -1237,7 +1233,7 @@ class AdminPaymentsView extends StatelessWidget {
                                 child: OutlinedButton.icon(
                                   icon: const Icon(Icons.edit, size: 16),
                                   label: const Text('To\'lovni tahrirlash'),
-                                  onPressed: () => _showUpdatePaymentDialog(context, student, group!, payment!),
+                                  onPressed: () => _showUpdatePaymentDialog(context, student, group!, payment),
                                 ),
                               ),
                             ],
@@ -1253,7 +1249,9 @@ class AdminPaymentsView extends StatelessWidget {
   }
 
   void _showUpdatePaymentDialog(BuildContext context, User student, StudyGroup group, PaymentRecord payment) {
-    final amountController = TextEditingController(text: payment.paidAmount.toStringAsFixed(0));
+    final form = GlobalKey<FormState>();
+    var input = payment.paidAmount.toString();
+    if (input.endsWith('.0')) input = input.substring(0, input.length - 2);
 
     showDialog(
       context: context,
@@ -1265,12 +1263,19 @@ class AdminPaymentsView extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Guruh narxi (Oylik): ${group.price.toStringAsFixed(0)} so\'m'),
+              Text('${payment.month} · ${payment.totalAmount} so‘m'),
               const SizedBox(height: 12),
-              TextField(
-                controller: amountController,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'To\'langan summa (so\'mda)'),
+              Form(
+                key: form,
+                child: TextFormField(
+                  initialValue: input,
+                  onChanged: (value) => input = value,
+                  validator: (value) => parsePayment(value ?? '', payment.totalAmount) == null
+                      ? '0 dan ${payment.totalAmount} gacha summa kiriting'
+                      : null,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Jami to‘langan summa (so‘m)'),
+                ),
               ),
             ],
           ),
@@ -1279,13 +1284,18 @@ class AdminPaymentsView extends StatelessWidget {
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Bekor qilish')),
           ElevatedButton(
             onPressed: () {
-              final paid = double.tryParse(amountController.text) ?? 0.0;
-              Provider.of<AppState>(context, listen: false).updatePayment(
-                student.id,
-                group.id,
-                '2025-03',
-                paid,
+              if (!form.currentState!.validate()) return;
+              final paid = parsePayment(input, payment.totalAmount)!;
+              final saved = context.read<AppState>().updatePayment(
+                student.id, group.id, payment.month, paid,
               );
+              if (!saved) {
+                Navigator.pop(context);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Oy yoki guruh o‘zgardi. Sahifani qayta oching.')),
+                );
+                return;
+              }
               Navigator.pop(context);
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('To\'lov muvaffaqiyatli yangilandi!')),

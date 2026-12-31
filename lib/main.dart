@@ -37,6 +37,9 @@ class AuthGate extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final appState = Provider.of<AppState>(context);
+    if (!appState.isInitialized) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
     final user = appState.currentUser;
 
     if (user == null) {
